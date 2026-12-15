@@ -177,11 +177,14 @@ const LoginScreen = ({ form, onChange, onSubmit, loading, setScreen }) => (
 
 const MenuScreen = ({ 
   menuSubScreen, setMenuSubScreen, loginForm, setScreen, setMessage, setError, userId, db,
-  contacts, addContact, deleteContact, serviceOrders, sheetOrders, setSheetOrders, equipment,
+  contacts, addContact, deleteContact, serviceOrders, sheetOrders, setSheetOrders, refreshSheetOrders, equipment,
   documentationSubScreen, setDocumentationSubScreen, currentSparePartView, setCurrentSparePartView
 }) => {
   const isSupervisor = ['WSMG-DELFINO MUÑOZ', 'WSPL-CARLOS LUIS'].includes(loginForm.engineerName);
   const contentScrollRef = useRef(null);
+  const touchStartYRef = useRef(0);
+  const [pullDistance, setPullDistance] = useState(0);
+  const [isRefreshingOrders, setIsRefreshingOrders] = useState(false);
 
   // --- FUNCIÓN PARA FORZAR HORA MÉXICO (DD/MM/YYYY HH:mm:ss) ---
   const getMexicoDate = () => {
@@ -239,7 +242,56 @@ const MenuScreen = ({
     if (contentScrollRef.current) {
       contentScrollRef.current.scrollTop = 0;
     }
+    setPullDistance(0);
   }, [menuSubScreen, documentationSubScreen, selectedOrderDetails, currentSparePartView]);
+
+  const canPullToRefresh = (menuSubScreen === 'reporteEquipos' || (menuSubScreen === 'ordenesAsignadas' && !selectedOrderDetails));
+
+  const handleTouchStart = (e) => {
+    if (!canPullToRefresh || isRefreshingOrders) return;
+    if (contentScrollRef.current && contentScrollRef.current.scrollTop <= 0) {
+      touchStartYRef.current = e.touches[0].clientY;
+    } else {
+      touchStartYRef.current = 0;
+    }
+  };
+
+  const handleTouchMove = (e) => {
+    if (!canPullToRefresh || isRefreshingOrders || touchStartYRef.current === 0) return;
+    if (contentScrollRef.current && contentScrollRef.current.scrollTop <= 0) {
+      const currentY = e.touches[0].clientY;
+      const diff = currentY - touchStartYRef.current;
+      if (diff > 0) {
+        setPullDistance(Math.min(diff * 0.45, 90));
+      } else {
+        setPullDistance(0);
+      }
+    }
+  };
+
+  const handleTouchEnd = async () => {
+    if (!canPullToRefresh || isRefreshingOrders) {
+      touchStartYRef.current = 0;
+      setPullDistance(0);
+      return;
+    }
+    if (pullDistance >= 55 && refreshSheetOrders) {
+      setIsRefreshingOrders(true);
+      setPullDistance(55);
+      try {
+        await refreshSheetOrders();
+        setMessage("ÓRDENES ACTUALIZADAS.");
+      } catch (err) {
+        setError("Error al actualizar órdenes.");
+      } finally {
+        setIsRefreshingOrders(false);
+        setPullDistance(0);
+      }
+    } else {
+      setPullDistance(0);
+    }
+    touchStartYRef.current = 0;
+  };
 
   const resetOSForm = () => {
     setReportForm({
@@ -838,7 +890,26 @@ const MenuScreen = ({
         )}
         {menuSubScreen === 'dashboard' && (<button onClick={() => setScreen('landing')} className="w-12 h-12 flex items-center justify-center bg-gray-700 text-red-400 rounded-xl active:bg-gray-600 hover:bg-gray-600 transition-all"><svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1"></path></svg></button>)}
       </div>
-      <div ref={contentScrollRef} className="flex-1 overflow-y-auto scroll-smooth pb-10 overscroll-none overflow-x-hidden">
+      <div 
+        ref={contentScrollRef} 
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        className="flex-1 overflow-y-auto scroll-smooth pb-10 overscroll-none overflow-x-hidden relative"
+      >
+        {canPullToRefresh && (pullDistance > 0 || isRefreshingOrders) && (
+          <div 
+            style={{ height: `${pullDistance}px` }} 
+            className="flex items-center justify-center overflow-hidden transition-all duration-150 mb-2"
+          >
+            <div className="flex items-center gap-2 bg-gray-900/90 border border-blue-500/40 px-4 py-2 rounded-full shadow-md">
+              <div className={`w-4 h-4 border-2 border-blue-400 border-t-transparent rounded-full ${isRefreshingOrders || pullDistance >= 55 ? 'animate-spin' : ''}`}></div>
+              <span className="text-[10px] font-black text-blue-300 uppercase tracking-widest">
+                {isRefreshingOrders ? 'Actualizando...' : pullDistance >= 55 ? 'Suelta para renovar' : 'Desliza para renovar'}
+              </span>
+            </div>
+          </div>
+        )}
         {menuSubScreen === 'dashboard' ? (
           <div className="grid gap-6 animate-fadeIn">
             <MenuButton label="Inventario" subScreenId="equipos" svgIcon={<EquiposSVG />} setMenuSubScreen={setMenuSubScreen} menuSubScreen={menuSubScreen} />
@@ -1019,47 +1090,51 @@ export default function App() {
     fetchEquipment();
   }, []);
 
-  useEffect(() => {
-    const fetchSheetOrders = async () => {
-      try {
-        const resp = await fetch(`https://docs.google.com/spreadsheets/d/e/2PACX-1vRqMsPTihy-C9WpValwIav8qpZMi7r710R3M3cOPakcgQ2kEhMJVl1Mw4UlKSt8yB6J2EP_wU5tcm3A/pub?gid=0&single=true&output=csv&t=${Date.now()}`);
-        const text = await resp.text();
-        const rows = text.split('\n');
-        const headers = rows[0].split(',').map(h => h.trim().toLowerCase().replace(/^"|"$/g, ''));
-        const data = rows.slice(1).filter(r => r.trim()).map((row, idx) => {
-          const vals = []; let curr = '', inQ = false;
-          for (let c of row) { if(c === '"') inQ = !inQ; else if(c === ',' && !inQ) { vals.push(curr.trim().replace(/^"|"$/g, '')); curr = ''; } else curr += c; }
-          vals.push(curr.trim().replace(/^"|"$/g, ''));
-          const obj = {};
-          headers.forEach((h, i) => { 
-            const v = vals[i] || ''; 
-            if(h.includes('estatus') || h.includes('status')) obj.status = v || 'Abierto';
-            else if(h.includes('serie')) obj.serie = v; 
-            else if(h.includes('modelo')) obj.modelo = v; 
-            else if(h.includes('cliente') || h.includes('hospital')) obj.cliente = v; 
-            else if(h.includes('ingeniero')) obj.engineerName = v; 
-            else if(h === 'falla') obj.falla = v; 
-            else if(h.includes('codigo') && h.includes('falla')) obj.codigoFalla = v;
-            else if(h.includes('descripc') && h.includes('falla')) obj.descripcionFalla = v;
-            else if(h.includes('descripc') && !h.includes('falla')) obj.descripcionEquipo = v;
-            else if(h.includes('falla') && !h.includes('codigo') && !h.includes('descripc') && !h.includes('catalogo')) { if (!obj.falla) obj.falla = v; }
-            else if(h.includes('tipo')) obj.tipoOS = v; 
-            else if(h.includes('fecha')) obj.createdAt = v; 
-            else if(h.includes('reporta') || h.includes('contacto')) obj.reporta = v; 
-            else if(h.includes('telefono')) obj.telefono = v; 
-            else if(h.includes('email') || h.includes('correo electrónico') || h.includes('correo electronico') || h.includes('correo')) obj.email = v;
-            else if(h.includes('area') || h.includes('área')) obj.area = v;
-            else if(h.includes('observaciones')) obj.observaciones = v; 
-            else if(h.includes('firebase')) obj.id = v; 
-          });
-          if (!obj.id) obj.id = `sheet-${idx}`;
-          return obj;
+  const fetchSheetOrders = useCallback(async () => {
+    try {
+      const resp = await fetch(`https://docs.google.com/spreadsheets/d/e/2PACX-1vRqMsPTihy-C9WpValwIav8qpZMi7r710R3M3cOPakcgQ2kEhMJVl1Mw4UlKSt8yB6J2EP_wU5tcm3A/pub?gid=0&single=true&output=csv&t=${Date.now()}`);
+      const text = await resp.text();
+      const rows = text.split('\n');
+      const headers = rows[0].split(',').map(h => h.trim().toLowerCase().replace(/^"|"$/g, ''));
+      const data = rows.slice(1).filter(r => r.trim()).map((row, idx) => {
+        const vals = []; let curr = '', inQ = false;
+        for (let c of row) { if(c === '"') inQ = !inQ; else if(c === ',' && !inQ) { vals.push(curr.trim().replace(/^"|"$/g, '')); curr = ''; } else curr += c; }
+        vals.push(curr.trim().replace(/^"|"$/g, ''));
+        const obj = {};
+        headers.forEach((h, i) => { 
+          const v = vals[i] || ''; 
+          if(h.includes('estatus') || h.includes('status')) obj.status = v || 'Abierto';
+          else if(h.includes('serie')) obj.serie = v; 
+          else if(h.includes('modelo')) obj.modelo = v; 
+          else if(h.includes('cliente') || h.includes('hospital')) obj.cliente = v; 
+          else if(h.includes('ingeniero')) obj.engineerName = v; 
+          else if(h === 'falla') obj.falla = v; 
+          else if(h.includes('codigo') && h.includes('falla')) obj.codigoFalla = v;
+          else if(h.includes('descripc') && h.includes('falla')) obj.descripcionFalla = v;
+          else if(h.includes('descripc') && !h.includes('falla')) obj.descripcionEquipo = v;
+          else if(h.includes('falla') && !h.includes('codigo') && !h.includes('descripc') && !h.includes('catalogo')) { if (!obj.falla) obj.falla = v; }
+          else if(h.includes('tipo')) obj.tipoOS = v; 
+          else if(h.includes('fecha')) obj.createdAt = v; 
+          else if(h.includes('reporta') || h.includes('contacto')) obj.reporta = v; 
+          else if(h.includes('telefono')) obj.telefono = v; 
+          else if(h.includes('email') || h.includes('correo electrónico') || h.includes('correo electronico') || h.includes('correo')) obj.email = v;
+          else if(h.includes('area') || h.includes('área')) obj.area = v;
+          else if(h.includes('observaciones')) obj.observaciones = v; 
+          else if(h.includes('firebase')) obj.id = v; 
         });
-        setSheetOrders(data);
-      } catch (errorSync) { console.error("Error al obtener órdenes de Sheets", errorSync); }
-    };
-    if (user) { fetchSheetOrders(); }
-  }, [user]);
+        if (!obj.id) obj.id = `sheet-${idx}`;
+        return obj;
+      });
+      setSheetOrders(data);
+    } catch (errorSync) { 
+      console.error("Error al obtener órdenes de Sheets", errorSync); 
+      throw errorSync;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (user) { fetchSheetOrders().catch(() => {}); }
+  }, [user, fetchSheetOrders]);
 
   useEffect(() => {
     if (!user) return;
@@ -1122,7 +1197,7 @@ export default function App() {
               menuSubScreen={menuSubScreen} setMenuSubScreen={(val) => navigate('menu', val)} 
               loginForm={loginForm} setScreen={handleScreenChange} setMessage={setMessage} setError={setError} userId={user?.uid} db={db} contacts={contacts} 
               addContact={c => addDoc(collection(db, 'artifacts', 'fresenius-hub-v1', 'public', 'data', 'contacts'), {...c, addedBy: user?.uid})} 
-              deleteContact={id => deleteDoc(doc(db, 'artifacts', 'fresenius-hub-v1', 'public', 'data', 'contacts', id))} serviceOrders={serviceOrders} sheetOrders={sheetOrders} setSheetOrders={setSheetOrders} equipment={equipment} 
+              deleteContact={id => deleteDoc(doc(db, 'artifacts', 'fresenius-hub-v1', 'public', 'data', 'contacts', id))} serviceOrders={serviceOrders} sheetOrders={sheetOrders} setSheetOrders={setSheetOrders} refreshSheetOrders={fetchSheetOrders} equipment={equipment} 
               documentationSubScreen={documentationSubScreen} setDocumentationSubScreen={(val) => navigate('menu', menuSubScreen === 'materialApoyo' ? 'materialApoyo' : menuSubScreen, val)}
               currentSparePartView={currentSparePartView} setCurrentSparePartView={(val) => navigate('menu', 'materialApoyo', 'SPAREPARTS', val)}
             />
