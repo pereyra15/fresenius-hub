@@ -179,27 +179,54 @@ const MenuScreen = ({
   menuSubScreen, setMenuSubScreen, loginForm, setScreen, setMessage, setError, userId, db,
   contacts, addContact, deleteContact, serviceOrders, sheetOrders, setSheetOrders, equipment,
   documentationSubScreen, setDocumentationSubScreen, currentSparePartView, setCurrentSparePartView,
-  onRefreshOrders, isRefreshingOrders
+  onRefreshOrders, isRefreshingOrders, sheetLoadedOnce
 }) => {
   const isSupervisor = ['WSMG-DELFINO MUÑOZ', 'WSPL-CARLOS LUIS'].includes(loginForm.engineerName);
   const contentScrollRef = useRef(null);
   const lastScrollRefreshRef = useRef(0);
 
-  // Combina órdenes de Firestore (tiempo real) y Google Sheets sin duplicados ni choques de ID
+  // Google Sheets define las órdenes activas/vigentes; Firestore aporta cambios inmediatos
+  // (nuevas órdenes o cierres) hasta que se sincroniza la hoja.
   const mergedOrders = React.useMemo(() => {
-    const map = new Map();
+    const sheetById = new Map();
+    const sheetBySignature = new Set();
+
     (sheetOrders || []).forEach((so, idx) => {
       const key = so.id || `sheet-${idx}`;
-      map.set(key, { ...so, id: key });
+      const normalized = { ...so, id: key };
+      sheetById.set(key, normalized);
+      const sig = `${(so.serie || '').trim().toUpperCase()}|${(so.tipoOS || '').trim().toUpperCase()}|${(so.createdAt || '').trim()}`;
+      if (sig !== '||') sheetBySignature.add(sig);
     });
+
+    const resultMap = new Map(sheetById);
+
     (serviceOrders || []).forEach((fo) => {
-      if (fo.id) {
-        const existing = map.get(fo.id) || {};
-        map.set(fo.id, { ...existing, ...fo, id: fo.id });
+      if (!fo.id) return;
+      const sig = `${(fo.serie || '').trim().toUpperCase()}|${(fo.tipoOS || '').trim().toUpperCase()}|${(fo.createdAt || '').trim()}`;
+
+      if (resultMap.has(fo.id)) {
+        // Si ya está en la hoja, reflejamos si se cerró en Firestore o mantuvo estado de la hoja
+        const inSheet = resultMap.get(fo.id);
+        const isClosedInFirebase = (fo.status || '').toLowerCase().includes('cerrado');
+        resultMap.set(fo.id, {
+          ...inSheet,
+          ...fo,
+          id: fo.id,
+          status: isClosedInFirebase ? 'Cerrado' : (inSheet.status || fo.status || 'Abierto')
+        });
+      } else if (!sheetLoadedOnce || !sheetBySignature.has(sig)) {
+        // Solo incluimos registros de Firestore que no hayan sido borrados de la hoja
+        // (por ejemplo, órdenes creadas recientemente antes del próximo sync de Sheets)
+        const isRecentlyCreated = !sheetLoadedOnce || (fo.status || '').toLowerCase().includes('abierto');
+        if (isRecentlyCreated) {
+          resultMap.set(fo.id, { ...fo, id: fo.id });
+        }
       }
     });
-    return Array.from(map.values());
-  }, [sheetOrders, serviceOrders]);
+
+    return Array.from(resultMap.values());
+  }, [sheetOrders, serviceOrders, sheetLoadedOnce]);
 
   // Dispara una actualización controlada al hacer scroll en reportes u órdenes asignadas
   const handleOrdersScroll = useCallback(() => {
@@ -977,6 +1004,7 @@ export default function App() {
   const [contacts, setContacts] = useState([]);
   const [serviceOrders, setServiceOrders] = useState([]);
   const [sheetOrders, setSheetOrders] = useState([]); 
+  const [sheetLoadedOnce, setSheetLoadedOnce] = useState(false);
   const [isRefreshingOrders, setIsRefreshingOrders] = useState(false);
   const [loginForm, setLoginForm] = useState({ engineerName: '', password: '' });
 
@@ -1020,6 +1048,7 @@ export default function App() {
         return obj;
       });
       setSheetOrders(data);
+      setSheetLoadedOnce(true);
     } catch (errorSync) { console.error("Error al obtener órdenes de Sheets", errorSync); }
     finally { if (!silent) setIsRefreshingOrders(false); }
   }, []);
@@ -1227,7 +1256,7 @@ export default function App() {
               menuSubScreen={menuSubScreen} setMenuSubScreen={(val) => navigate('menu', val)} 
               loginForm={loginForm} setScreen={handleScreenChange} setMessage={setMessage} setError={setError} userId={user?.uid} db={db} contacts={contacts} 
               addContact={c => addDoc(collection(db, 'artifacts', 'fresenius-hub-v1', 'public', 'data', 'contacts'), {...c, addedBy: user?.uid})} 
-              deleteContact={id => deleteDoc(doc(db, 'artifacts', 'fresenius-hub-v1', 'public', 'data', 'contacts', id))} serviceOrders={serviceOrders} sheetOrders={sheetOrders} setSheetOrders={setSheetOrders} equipment={equipment} 
+              deleteContact={id => deleteDoc(doc(db, 'artifacts', 'fresenius-hub-v1', 'public', 'data', 'contacts', id))} serviceOrders={serviceOrders} sheetOrders={sheetOrders} setSheetOrders={setSheetOrders} sheetLoadedOnce={sheetLoadedOnce} equipment={equipment} 
               documentationSubScreen={documentationSubScreen} setDocumentationSubScreen={(val) => navigate('menu', menuSubScreen === 'materialApoyo' ? 'materialApoyo' : menuSubScreen, val)}
               currentSparePartView={currentSparePartView} setCurrentSparePartView={(val) => navigate('menu', 'materialApoyo', 'SPAREPARTS', val)}
               onRefreshOrders={(silent = false) => {
