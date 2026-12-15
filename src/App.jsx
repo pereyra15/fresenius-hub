@@ -177,52 +177,11 @@ const LoginScreen = ({ form, onChange, onSubmit, loading, setScreen }) => (
 
 const MenuScreen = ({ 
   menuSubScreen, setMenuSubScreen, loginForm, setScreen, setMessage, setError, userId, db,
-  contacts, addContact, deleteContact, serviceOrders, sheetOrders, setSheetOrders, refreshSheetOrders, equipment,
+  contacts, addContact, deleteContact, serviceOrders, sheetOrders, setSheetOrders, equipment,
   documentationSubScreen, setDocumentationSubScreen, currentSparePartView, setCurrentSparePartView
 }) => {
   const isSupervisor = ['WSMG-DELFINO MUÑOZ', 'WSPL-CARLOS LUIS'].includes(loginForm.engineerName);
   const contentScrollRef = useRef(null);
-
-  // Pull-to-refresh state
-  const [pullStartY, setPullStartY] = useState(0);
-  const [pullDistance, setPullDistance] = useState(0);
-  const [isRefreshing, setIsRefreshing] = useState(false);
-
-  const canPullRefresh = (menuSubScreen === 'reporteEquipos') || (menuSubScreen === 'ordenesAsignadas' && !selectedOrderDetails);
-
-  const handleTouchStart = (e) => {
-    if (!canPullRefresh || isRefreshing) return;
-    if (contentScrollRef.current && contentScrollRef.current.scrollTop <= 0) {
-      setPullStartY(e.touches[0].clientY);
-    }
-  };
-
-  const handleTouchMove = (e) => {
-    if (!canPullRefresh || isRefreshing || pullStartY === 0) return;
-    const currentY = e.touches[0].clientY;
-    const diff = currentY - pullStartY;
-    if (diff > 0 && contentScrollRef.current && contentScrollRef.current.scrollTop <= 0) {
-      setPullDistance(Math.min(diff * 0.45, 90));
-    }
-  };
-
-  const handleTouchEnd = async () => {
-    if (!canPullRefresh || pullStartY === 0) return;
-    if (pullDistance >= 55 && !isRefreshing) {
-      setIsRefreshing(true);
-      setPullDistance(55);
-      if (refreshSheetOrders) {
-        await refreshSheetOrders();
-      }
-      setTimeout(() => {
-        setIsRefreshing(false);
-        setPullDistance(0);
-      }, 400);
-    } else {
-      setPullDistance(0);
-    }
-    setPullStartY(0);
-  };
 
   // --- FUNCIÓN PARA FORZAR HORA MÉXICO (DD/MM/YYYY HH:mm:ss) ---
   const getMexicoDate = () => {
@@ -237,11 +196,14 @@ const MenuScreen = ({
       hour12: false 
     });
     
+    // Forzamos manualmente el orden a DD/MM/YYYY usando las partes formateadas 
+    // para evitar que ciertos navegadores o el motor de Sheets cambien el orden a YYYY-MM-DD
     const parts = formatter.formatToParts(new Date());
     const p = {};
     parts.forEach(({ type, value }) => { p[type] = value; });
     
-    return `${p.day}/${p.month}/${p.year} ${p.hour}:${p.minute}:${p.second}`;
+    const fechaFormateada = `${p.day}/${p.month}/${p.year} ${p.hour}:${p.minute}:${p.second}`;
+    return fechaFormateada;
   };
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -356,11 +318,13 @@ const MenuScreen = ({
     if (!reportForm.serie || !reportForm.falla) { setError("Campos de equipo y falla requeridos."); return; }
     setLoadingReport(true);
     try {
+      // Nos aseguramos síncronamente de obtener el id de usuario activo
       const currentUserId = userId || auth.currentUser?.uid;
       if (!currentUserId) throw new Error("No hay sesión de usuario activa.");
 
       const fechaHoraMexico = getMexicoDate();
 
+      // Apuntamos directamente a la ruta raíz "service_orders"
       const docRef = await addDoc(collection(db, 'service_orders'), {
         ...reportForm, 
         status: 'Abierto', 
@@ -369,6 +333,9 @@ const MenuScreen = ({
         engineerName: reportForm.ingeniero 
       });
 
+      // --- NUEVA LÓGICA DE CORREO DINÁMICO ---
+      // Calculamos dinámicamente el correo basado en el ingeniero seleccionado en el reporte,
+      // para que funcione tanto para ingenieros normales como para supervisores asignando a otros.
       const parts = reportForm.ingeniero.split('-');
       const namePart = parts.length > 1 ? parts[1].trim() : reportForm.ingeniero.trim();
       
@@ -377,9 +344,10 @@ const MenuScreen = ({
         .replace(/ñ/g, 'n')
         .normalize("NFD")
         .replace(/[\u0300-\u036f]/g, "")
-        .replace(/\s+/g, ".");
+        .replace(/\s+/g, ".");1
         
       const engineerEmail = `${cleanName}@fresenius-kabi.com`;
+      // ----------------------------------------
 
       if (GOOGLE_SHEETS_URL) {
         try {
@@ -392,7 +360,7 @@ const MenuScreen = ({
                 action: 'CREATE',      
                 firebaseId: docRef.id, 
                 ESTATUS: 'Abierto',
-                engineerEmail: engineerEmail
+                engineerEmail: engineerEmail // Enviamos el correo correcto al Apps Script
             }) 
           });
         } catch (e) { console.error("Sheet Sync Failed:", e); }
@@ -422,12 +390,13 @@ const MenuScreen = ({
       const fechaHoraMexico = getMexicoDate();
 
       if (order.id && !String(order.id).startsWith('sheet-')) {
+        // Aseguramos que la actualización de estado también apunte a la ruta raíz
         const orderRef = doc(db, 'service_orders', order.id);
-        await setDoc(orderRef, { 
-          ...order,
-          status: 'Cerrado', 
-          closedAt: fechaHoraMexico 
-        }, { merge: true });
+        try {
+          await updateDoc(orderRef, { status: 'Cerrado', closedAt: fechaHoraMexico });
+        } catch (firebaseErr) {
+          console.warn("El documento no se encontró en la base de datos de Firebase.", firebaseErr);
+        }
       }
       
       if (GOOGLE_SHEETS_URL) {
@@ -449,37 +418,11 @@ const MenuScreen = ({
       setTimeout(() => setMessage(""), 3000);
     } catch (e) {
       console.error(e);
-      setError("Error al sincronizar el cierre.");
+      setError("Cerrado localmente. Error general al sincronizar.");
     } finally {
       setClosingOrder(false);
     }
   };
-
-  // Combinamos los datos de Google Sheets con la base en tiempo real de Firestore
-  // para evitar que la caché retrasada de CSV sobrescriba el estado real (Abierto/Cerrado)
-  const mergedOrders = React.useMemo(() => {
-    const map = new Map();
-    
-    (sheetOrders || []).forEach(so => {
-      if (so && so.id) {
-        map.set(so.id, { ...so });
-      }
-    });
-
-    (serviceOrders || []).forEach(fb => {
-      if (fb && fb.id) {
-        const existing = map.get(fb.id) || {};
-        map.set(fb.id, {
-          ...existing,
-          ...fb,
-          status: fb.status || existing.status || 'Abierto',
-          engineerName: fb.engineerName || fb.ingeniero || existing.engineerName || ''
-        });
-      }
-    });
-
-    return Array.from(map.values());
-  }, [sheetOrders, serviceOrders]);
 
   const fetchSpareParts = async (url, viewName) => {
     setLoadingSpares(true);
@@ -526,11 +469,14 @@ const MenuScreen = ({
     }
   };
 
-  // --- LÓGICA DE ALINEACIÓN DE COLUMNAS ---
+  // --- LÓGICA DE ALINEACIÓN DE COLUMNAS (REPARADA PARA MOSTRAR TODO EL TEXTO) ---
   const getColWidthClass = (headerKey) => {
     const key = headerKey.toLowerCase();
+    // Identifica columnas de código/parte para ancho fijo pero permitiendo ajuste si es necesario
     if (key.includes('parte') || key.includes('no') || key.includes('cod')) return "w-[90px] shrink-0";
+    // Identifica columnas de imagen
     if (key.includes('imagen') || key.includes('foto') || key.includes('drive')) return "w-[80px] shrink-0 text-center justify-center";
+    // El resto toma el espacio flexible
     return "flex-1 min-w-0";
   };
 
@@ -583,7 +529,7 @@ const MenuScreen = ({
                     </div>
                   </div>
                   <div className="py-4 px-2 w-12 shrink-0 text-center text-lg self-center">
-                    {mergedOrders.some(so => so.serie === item.serie && so.status?.toLowerCase().includes('abierto')) ? '🔴' : '🟢'}
+                    {sheetOrders.some(so => so.serie === item.serie && so.status?.toLowerCase().includes('abierto')) ? '🔴' : '🟢'}
                   </div>
                 </div>
               )) : (
@@ -599,12 +545,12 @@ const MenuScreen = ({
             <div className="bg-gray-800 p-6 rounded-3xl border border-gray-700 mb-2">
               <h4 className="font-black text-blue-300 text-sm uppercase tracking-widest mb-2">Métricas Rápidas</h4>
               <div className="flex gap-4">
-                <div className="flex-1"><span className="block text-3xl font-black text-white">{mergedOrders.filter(so => {
+                <div className="flex-1"><span className="block text-3xl font-black text-white">{sheetOrders.filter(so => {
                   const eng = (loginForm.engineerName || '').toLowerCase().replace(/[\s-]/g, '');
                   const orderEng = (so.engineerName || '').toLowerCase().replace(/[\s-]/g, '');
                   return eng === orderEng && so.status && so.status.toLowerCase().includes('abierto');
                 }).length}</span><span className="text-[10px] font-black text-blue-400 uppercase">Abiertas</span></div>
-                <div className="flex-1"><span className="block text-3xl font-black text-green-400">{mergedOrders.filter(so => {
+                <div className="flex-1"><span className="block text-3xl font-black text-green-400">{sheetOrders.filter(so => {
                   const eng = (loginForm.engineerName || '').toLowerCase().replace(/[\s-]/g, '');
                   const orderEng = (so.engineerName || '').toLowerCase().replace(/[\s-]/g, '');
                   return eng === orderEng && so.status && so.status.toLowerCase().includes('cerrado');
@@ -839,7 +785,7 @@ const MenuScreen = ({
         );
 
       case 'ordenesAsignadas':
-        const myOrders = mergedOrders.filter(so => {
+        const myOrders = sheetOrders.filter(so => {
           const eng = (loginForm.engineerName || '').toLowerCase().replace(/[\s-]/g, '');
           const orderEng = (so.engineerName || '').toLowerCase().replace(/[\s-]/g, '');
           return eng === orderEng;
@@ -892,24 +838,7 @@ const MenuScreen = ({
         )}
         {menuSubScreen === 'dashboard' && (<button onClick={() => setScreen('landing')} className="w-12 h-12 flex items-center justify-center bg-gray-700 text-red-400 rounded-xl active:bg-gray-600 hover:bg-gray-600 transition-all"><svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1"></path></svg></button>)}
       </div>
-      <div 
-        ref={contentScrollRef} 
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        className="flex-1 overflow-y-auto scroll-smooth pb-10 overscroll-none overflow-x-hidden relative"
-      >
-        {canPullRefresh && (pullDistance > 0 || isRefreshing) && (
-          <div 
-            style={{ height: `${pullDistance}px` }} 
-            className="w-full flex items-center justify-center overflow-hidden transition-all duration-150"
-          >
-            <div className="flex items-center gap-2 text-blue-400 font-black text-[10px] uppercase tracking-widest bg-gray-900/90 px-4 py-2 rounded-full border border-gray-700 shadow-lg">
-              <div className={`w-4 h-4 border-2 border-blue-400 border-t-transparent rounded-full ${isRefreshing ? 'animate-spin' : ''}`} style={{ transform: !isRefreshing ? `rotate(${pullDistance * 4}deg)` : undefined }}></div>
-              <span>{isRefreshing ? 'Actualizando...' : pullDistance >= 55 ? 'Suelta para actualizar' : 'Desliza para actualizar'}</span>
-            </div>
-          </div>
-        )}
+      <div ref={contentScrollRef} className="flex-1 overflow-y-auto scroll-smooth pb-10 overscroll-none overflow-x-hidden">
         {menuSubScreen === 'dashboard' ? (
           <div className="grid gap-6 animate-fadeIn">
             <MenuButton label="Inventario" subScreenId="equipos" svgIcon={<EquiposSVG />} setMenuSubScreen={setMenuSubScreen} menuSubScreen={menuSubScreen} />
@@ -925,9 +854,8 @@ const MenuScreen = ({
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-6 z-[100] backdrop-blur-sm" onClick={e => e.stopPropagation()}>
           <div className="bg-gray-800 p-8 rounded-[2.5rem] w-full max-w-sm text-left shadow-2xl animate-popIn border border-gray-700">
             <div className="flex justify-between items-center mb-6 border-b border-gray-700 pb-4"><h3 className="font-black text-xl uppercase text-white tracking-tight">Detalles del Equipo</h3><button onClick={() => setSelectedEquipment(null)} className="text-gray-400 hover:text-white text-2xl active:scale-90 transition-transform">✕</button></div>
-            <div className="space-y-5 mb-8"><div><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Serie / SN</p><p className="text-2xl font-black text-blue-400 tracking-tighter">{selectedEquipment.serie}</p></div><div className="grid grid-cols-2 gap-4"><div className="col-span-2"><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Descripción</p><p className="text-sm font-black text-gray-200">{selectedEquipment.descripcion || 'Sin descripción'}</p></div><div className="col-span-2"><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Modelo</p><p className="text-sm font-black text-gray-200">{selectedEquipment.modelo || 'N/A'}</p></div></div><div><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Hospital / Unidad</p><p className="text-sm font-black text-white">{selectedEquipment.cliente || 'No especificado'}</p></div><div className="pt-2"><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest mb-2">Estatus Actual</p>{mergedOrders.some(so => so.serie === selectedEquipment.serie && so.status && so.status.toLowerCase().includes('abierto')) ? (<span className="bg-orange-900/50 text-orange-400 px-4 py-2 rounded-xl text-[10px] font-black tracking-widest shadow-sm">🔴 CON REPORTE ABIERTO</span>) : (<span className="bg-green-900/50 text-green-400 px-4 py-2 rounded-xl text-[10px] font-black tracking-widest shadow-sm">🟢 SIN REPORTES</span>)}</div></div>
+            <div className="space-y-5 mb-8"><div><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Serie / SN</p><p className="text-2xl font-black text-blue-400 tracking-tighter">{selectedEquipment.serie}</p></div><div className="grid grid-cols-2 gap-4"><div className="col-span-2"><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Descripción</p><p className="text-sm font-black text-gray-200">{selectedEquipment.descripcion || 'Sin descripción'}</p></div><div className="col-span-2"><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Modelo</p><p className="text-sm font-black text-gray-200">{selectedEquipment.modelo || 'N/A'}</p></div></div><div><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Hospital / Unidad</p><p className="text-sm font-black text-white">{selectedEquipment.cliente || 'No especificado'}</p></div><div className="pt-2"><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest mb-2">Estatus Actual</p>{sheetOrders.some(so => so.serie === selectedEquipment.serie && so.status && so.status.toLowerCase().includes('abierto')) ? (<span className="bg-orange-900/50 text-orange-400 px-4 py-2 rounded-xl text-[10px] font-black tracking-widest shadow-sm">🔴 CON REPORTE ABIERTO</span>) : (<span className="bg-green-900/50 text-green-400 px-4 py-2 rounded-xl text-[10px] font-black tracking-widest shadow-sm">🟢 SIN REPORTES</span>)}</div></div>
             <div className="flex gap-4"><button onClick={() => setSelectedEquipment(null)} className="flex-1 py-4 text-sm bg-gray-700 hover:bg-gray-600 rounded-2xl font-black text-gray-300 active:scale-95 transition-all">CERRAR</button><button onClick={() => { 
-              setShowContactSuggestions(false);
               setReportForm({ 
                 tipoOS: '', 
                 serie: selectedEquipment.serie, 
@@ -948,6 +876,7 @@ const MenuScreen = ({
                 codigoFalla: '', 
                 descripcionFalla: ''
               }); 
+              setShowContactSuggestions(false);
               setSelectedEquipment(null); 
               setMenuSubScreen('generarOS'); 
             }} className="flex-1 py-4 text-sm bg-blue-600 hover:bg-blue-500 text-white rounded-2xl font-black active:scale-95 transition-all shadow-lg shadow-blue-500/30">REPORTAR</button></div>
@@ -1054,6 +983,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    // Escuchamos pasivamente el estado, sin forzar ningún inicio de sesión automático
     const unsubscribe = onAuthStateChanged(auth, u => { 
       setUser(u); 
       setLoading(false); 
@@ -1089,55 +1019,56 @@ export default function App() {
     fetchEquipment();
   }, []);
 
-  const fetchSheetOrders = useCallback(async () => {
-    try {
-      const resp = await fetch(`https://docs.google.com/spreadsheets/d/e/2PACX-1vRqMsPTihy-C9WpValwIav8qpZMi7r710R3M3cOPakcgQ2kEhMJVl1Mw4UlKSt8yB6J2EP_wU5tcm3A/pub?gid=0&single=true&output=csv&t=${Date.now()}`, { cache: 'no-store' });
-      const text = await resp.text();
-      const rows = text.split('\n');
-      const headers = rows[0].split(',').map(h => h.trim().toLowerCase().replace(/^"|"$/g, ''));
-      const data = rows.slice(1).filter(r => r.trim()).map((row, idx) => {
-        const vals = []; let curr = '', inQ = false;
-        for (let c of row) { if(c === '"') inQ = !inQ; else if(c === ',' && !inQ) { vals.push(curr.trim().replace(/^"|"$/g, '')); curr = ''; } else curr += c; }
-        vals.push(curr.trim().replace(/^"|"$/g, ''));
-        const obj = {};
-        headers.forEach((h, i) => { 
-          const v = vals[i] || ''; 
-          if(h.includes('estatus') || h.includes('status')) obj.status = v || 'Abierto';
-          else if(h.includes('serie')) obj.serie = v; 
-          else if(h.includes('modelo')) obj.modelo = v; 
-          else if(h.includes('cliente') || h.includes('hospital')) obj.cliente = v; 
-          else if(h.includes('ingeniero')) obj.engineerName = v; 
-          else if(h === 'falla') obj.falla = v; 
-          else if(h.includes('codigo') && h.includes('falla')) obj.codigoFalla = v;
-          else if(h.includes('descripc') && h.includes('falla')) obj.descripcionFalla = v;
-          else if(h.includes('descripc') && !h.includes('falla')) obj.descripcionEquipo = v;
-          else if(h.includes('falla') && !h.includes('codigo') && !h.includes('descripc') && !h.includes('catalogo')) { if (!obj.falla) obj.falla = v; }
-          else if(h.includes('tipo')) obj.tipoOS = v; 
-          else if(h.includes('fecha')) obj.createdAt = v; 
-          else if(h.includes('reporta') || h.includes('contacto')) obj.reporta = v; 
-          else if(h.includes('telefono')) obj.telefono = v; 
-          else if(h.includes('email') || h.includes('correo electrónico') || h.includes('correo electronico') || h.includes('correo')) obj.email = v;
-          else if(h.includes('area') || h.includes('área')) obj.area = v;
-          else if(h.includes('observaciones')) obj.observaciones = v; 
-          else if(h.includes('firebase')) obj.id = v; 
-        });
-        if (!obj.id) obj.id = `sheet-${idx}`;
-        return obj;
-      });
-      setSheetOrders(data);
-    } catch (errorSync) { console.error("Error al obtener órdenes de Sheets", errorSync); }
-  }, []);
-
   useEffect(() => {
+    const fetchSheetOrders = async () => {
+      try {
+        const resp = await fetch(`https://docs.google.com/spreadsheets/d/e/2PACX-1vRqMsPTihy-C9WpValwIav8qpZMi7r710R3M3cOPakcgQ2kEhMJVl1Mw4UlKSt8yB6J2EP_wU5tcm3A/pub?gid=0&single=true&output=csv&t=${Date.now()}`);
+        const text = await resp.text();
+        const rows = text.split('\n');
+        const headers = rows[0].split(',').map(h => h.trim().toLowerCase().replace(/^"|"$/g, ''));
+        const data = rows.slice(1).filter(r => r.trim()).map((row, idx) => {
+          const vals = []; let curr = '', inQ = false;
+          for (let c of row) { if(c === '"') inQ = !inQ; else if(c === ',' && !inQ) { vals.push(curr.trim().replace(/^"|"$/g, '')); curr = ''; } else curr += c; }
+          vals.push(curr.trim().replace(/^"|"$/g, ''));
+          const obj = {};
+          headers.forEach((h, i) => { 
+            const v = vals[i] || ''; 
+            if(h.includes('estatus') || h.includes('status')) obj.status = v || 'Abierto';
+            else if(h.includes('serie')) obj.serie = v; 
+            else if(h.includes('modelo')) obj.modelo = v; 
+            else if(h.includes('cliente') || h.includes('hospital')) obj.cliente = v; 
+            else if(h.includes('ingeniero')) obj.engineerName = v; 
+            else if(h === 'falla') obj.falla = v; 
+            else if(h.includes('codigo') && h.includes('falla')) obj.codigoFalla = v;
+            else if(h.includes('descripc') && h.includes('falla')) obj.descripcionFalla = v;
+            else if(h.includes('descripc') && !h.includes('falla')) obj.descripcionEquipo = v;
+            else if(h.includes('falla') && !h.includes('codigo') && !h.includes('descripc') && !h.includes('catalogo')) { if (!obj.falla) obj.falla = v; }
+            else if(h.includes('tipo')) obj.tipoOS = v; 
+            else if(h.includes('fecha')) obj.createdAt = v; 
+            else if(h.includes('reporta') || h.includes('contacto')) obj.reporta = v; 
+            else if(h.includes('telefono')) obj.telefono = v; 
+            else if(h.includes('email') || h.includes('correo electrónico') || h.includes('correo electronico') || h.includes('correo')) obj.email = v;
+            else if(h.includes('area') || h.includes('área')) obj.area = v;
+            else if(h.includes('observaciones')) obj.observaciones = v; 
+            else if(h.includes('firebase')) obj.id = v; 
+          });
+          if (!obj.id) obj.id = `sheet-${idx}`;
+          return obj;
+        });
+        setSheetOrders(data);
+      } catch (errorSync) { console.error("Error al obtener órdenes de Sheets", errorSync); }
+    };
     if (user) { fetchSheetOrders(); }
-  }, [user, fetchSheetOrders]);
+  }, [user]);
 
   useEffect(() => {
     if (!user) return;
+    // Apuntamos a la subcolección profunda exacta para traer la agenda original
     const unsubContacts = onSnapshot(collection(db, 'artifacts', 'fresenius-hub-v1', 'public', 'data', 'contacts'), 
       s => setContacts(s.docs.map(d => ({id: d.id, ...d.data()}))), 
       e => { console.error(e); setError("Permisos denegados en Contactos (Revisa tus reglas)"); }
     );
+    // Nos aseguramos que el lector en tiempo real también escuche la ruta raíz
     const unsubOrders = onSnapshot(collection(db, 'service_orders'), 
       s => setServiceOrders(s.docs.map(d => ({id: d.id, ...d.data()}))), 
       e => { console.error(e); setError("Permisos denegados en Órdenes (Revisa tus reglas)"); }
@@ -1164,7 +1095,7 @@ export default function App() {
       await signInWithEmailAndPassword(auth, email, loginForm.password);
       
       setError(''); 
-      setLoginForm(prev => ({ ...prev, password: '' }));
+      setLoginForm(prev => ({ ...prev, password: '' })); // Conservamos el nombre, limpiamos solo el PIN
       navigate('menu');
     } catch (e) { 
       setLoginForm(prev => ({ ...prev, password: '' }));
@@ -1191,7 +1122,7 @@ export default function App() {
               menuSubScreen={menuSubScreen} setMenuSubScreen={(val) => navigate('menu', val)} 
               loginForm={loginForm} setScreen={handleScreenChange} setMessage={setMessage} setError={setError} userId={user?.uid} db={db} contacts={contacts} 
               addContact={c => addDoc(collection(db, 'artifacts', 'fresenius-hub-v1', 'public', 'data', 'contacts'), {...c, addedBy: user?.uid})} 
-              deleteContact={id => deleteDoc(doc(db, 'artifacts', 'fresenius-hub-v1', 'public', 'data', 'contacts', id))} serviceOrders={serviceOrders} sheetOrders={sheetOrders} setSheetOrders={setSheetOrders} refreshSheetOrders={fetchSheetOrders} equipment={equipment} 
+              deleteContact={id => deleteDoc(doc(db, 'artifacts', 'fresenius-hub-v1', 'public', 'data', 'contacts', id))} serviceOrders={serviceOrders} sheetOrders={sheetOrders} setSheetOrders={setSheetOrders} equipment={equipment} 
               documentationSubScreen={documentationSubScreen} setDocumentationSubScreen={(val) => navigate('menu', menuSubScreen === 'materialApoyo' ? 'materialApoyo' : menuSubScreen, val)}
               currentSparePartView={currentSparePartView} setCurrentSparePartView={(val) => navigate('menu', 'materialApoyo', 'SPAREPARTS', val)}
             />
