@@ -178,10 +178,44 @@ const LoginScreen = ({ form, onChange, onSubmit, loading, setScreen }) => (
 const MenuScreen = ({ 
   menuSubScreen, setMenuSubScreen, loginForm, setScreen, setMessage, setError, userId, db,
   contacts, addContact, deleteContact, serviceOrders, sheetOrders, setSheetOrders, equipment,
-  documentationSubScreen, setDocumentationSubScreen, currentSparePartView, setCurrentSparePartView
+  documentationSubScreen, setDocumentationSubScreen, currentSparePartView, setCurrentSparePartView,
+  onRefreshOrders, isRefreshingOrders
 }) => {
   const isSupervisor = ['WSMG-DELFINO MUÑOZ', 'WSPL-CARLOS LUIS'].includes(loginForm.engineerName);
   const contentScrollRef = useRef(null);
+  const lastScrollRefreshRef = useRef(0);
+
+  // Combina órdenes de Firestore (tiempo real) y Google Sheets sin duplicados ni choques de ID
+  const mergedOrders = React.useMemo(() => {
+    const map = new Map();
+    (sheetOrders || []).forEach((so, idx) => {
+      const key = so.id || `sheet-${idx}`;
+      map.set(key, { ...so, id: key });
+    });
+    (serviceOrders || []).forEach((fo) => {
+      if (fo.id) {
+        const existing = map.get(fo.id) || {};
+        map.set(fo.id, { ...existing, ...fo, id: fo.id });
+      }
+    });
+    return Array.from(map.values());
+  }, [sheetOrders, serviceOrders]);
+
+  // Dispara una actualización controlada al hacer scroll en reportes u órdenes asignadas
+  const handleOrdersScroll = useCallback(() => {
+    if (menuSubScreen !== 'reporteEquipos' && menuSubScreen !== 'ordenesAsignadas') return;
+    const el = contentScrollRef.current;
+    if (!el || !onRefreshOrders || isRefreshingOrders) return;
+
+    const now = Date.now();
+    const nearBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 40;
+    const nearTopPull = el.scrollTop <= 5 && el.scrollHeight > el.clientHeight + 20;
+
+    if ((nearBottom || nearTopPull) && now - lastScrollRefreshRef.current > 2500) {
+      lastScrollRefreshRef.current = now;
+      onRefreshOrders(true);
+    }
+  }, [menuSubScreen, onRefreshOrders, isRefreshingOrders]);
 
   // --- FUNCIÓN PARA FORZAR HORA MÉXICO (DD/MM/YYYY HH:mm:ss) ---
   const getMexicoDate = () => {
@@ -529,7 +563,7 @@ const MenuScreen = ({
                     </div>
                   </div>
                   <div className="py-4 px-2 w-12 shrink-0 text-center text-lg self-center">
-                    {sheetOrders.some(so => so.serie === item.serie && so.status?.toLowerCase().includes('abierto')) ? '🔴' : '🟢'}
+                    {mergedOrders.some(so => so.serie === item.serie && so.status?.toLowerCase().includes('abierto')) ? '🔴' : '🟢'}
                   </div>
                 </div>
               )) : (
@@ -543,19 +577,30 @@ const MenuScreen = ({
         return (
           <div className="grid gap-6 animate-fadeIn pb-20">
             <div className="bg-gray-800 p-6 rounded-3xl border border-gray-700 mb-2">
-              <h4 className="font-black text-blue-300 text-sm uppercase tracking-widest mb-2">Métricas Rápidas</h4>
+              <div className="flex justify-between items-center mb-2">
+                <h4 className="font-black text-blue-300 text-sm uppercase tracking-widest">Métricas Rápidas</h4>
+                <button
+                  type="button"
+                  onClick={() => onRefreshOrders && onRefreshOrders(false)}
+                  disabled={isRefreshingOrders}
+                  className="text-[10px] font-black uppercase tracking-wider px-3 py-1.5 rounded-xl bg-gray-700 hover:bg-gray-600 text-blue-300 disabled:opacity-50"
+                >
+                  {isRefreshingOrders ? 'Actualizando...' : '↻ Sincronizar'}
+                </button>
+              </div>
               <div className="flex gap-4">
-                <div className="flex-1"><span className="block text-3xl font-black text-white">{sheetOrders.filter(so => {
+                <div className="flex-1"><span className="block text-3xl font-black text-white">{mergedOrders.filter(so => {
                   const eng = (loginForm.engineerName || '').toLowerCase().replace(/[\s-]/g, '');
                   const orderEng = (so.engineerName || '').toLowerCase().replace(/[\s-]/g, '');
                   return eng === orderEng && so.status && so.status.toLowerCase().includes('abierto');
                 }).length}</span><span className="text-[10px] font-black text-blue-400 uppercase">Abiertas</span></div>
-                <div className="flex-1"><span className="block text-3xl font-black text-green-400">{sheetOrders.filter(so => {
+                <div className="flex-1"><span className="block text-3xl font-black text-green-400">{mergedOrders.filter(so => {
                   const eng = (loginForm.engineerName || '').toLowerCase().replace(/[\s-]/g, '');
                   const orderEng = (so.engineerName || '').toLowerCase().replace(/[\s-]/g, '');
                   return eng === orderEng && so.status && so.status.toLowerCase().includes('cerrado');
                 }).length}</span><span className="text-[10px] font-black text-green-500 uppercase">Cerradas</span></div>
               </div>
+              <p className="text-[10px] text-gray-400 font-bold mt-3 uppercase tracking-wider">Desliza para actualizar en tiempo real</p>
             </div>
             <button onClick={() => setMenuSubScreen('ordenesAsignadas')} className="p-10 bg-gray-800 border-2 border-gray-700 rounded-[2.5rem] font-black text-white text-xl shadow-xl flex flex-col items-center gap-3 active:scale-95 transition-all"><span className="text-6xl">📋</span> MIS ÓRDENES</button>
             <button onClick={() => setShowResetOSConfirm(true)} className="p-10 bg-blue-600 rounded-[2.5rem] font-black text-white text-xl shadow-xl flex flex-col items-center gap-3 active:scale-95 transition-all"><span className="text-6xl">➕</span> NUEVA OS</button>
@@ -785,7 +830,7 @@ const MenuScreen = ({
         );
 
       case 'ordenesAsignadas':
-        const myOrders = sheetOrders.filter(so => {
+        const myOrders = mergedOrders.filter(so => {
           const eng = (loginForm.engineerName || '').toLowerCase().replace(/[\s-]/g, '');
           const orderEng = (so.engineerName || '').toLowerCase().replace(/[\s-]/g, '');
           return eng === orderEng;
@@ -810,7 +855,20 @@ const MenuScreen = ({
         }
         return (
           <div className="flex flex-col bg-gray-800 border border-gray-700 rounded-[2rem] animate-fadeIn pb-20 shadow-sm">
-            <div className="p-6 bg-gray-900 border-b border-gray-700 sticky top-[-1px] z-50 rounded-t-[2rem]"><h3 className="text-lg font-black text-blue-300 tracking-tight uppercase">Historial de Órdenes</h3></div>
+            <div className="p-6 bg-gray-900 border-b border-gray-700 sticky top-[-1px] z-50 rounded-t-[2rem] flex justify-between items-center">
+              <div>
+                <h3 className="text-lg font-black text-blue-300 tracking-tight uppercase">Historial de Órdenes</h3>
+                <p className="text-[10px] text-gray-400 font-bold uppercase tracking-wider mt-0.5">Scroll para refrescar • Tiempo real activo</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onRefreshOrders && onRefreshOrders(false)}
+                disabled={isRefreshingOrders}
+                className="text-[10px] font-black uppercase tracking-wider px-3 py-2 rounded-xl bg-gray-700 hover:bg-gray-600 text-blue-300 disabled:opacity-50"
+              >
+                {isRefreshingOrders ? '...' : '↻'}
+              </button>
+            </div>
             <div className="flex-1 p-5 space-y-4 min-h-[400px]">
               {myOrders.length > 0 ? myOrders.map(so => (
                 <div key={so.id} onClick={() => setSelectedOrderDetails(so)} className="p-6 border-l-[12px] border-l-blue-500 border border-gray-700 rounded-[1.5rem] bg-gray-800 text-left relative shadow-sm active:scale-[0.98] transition-all cursor-pointer hover:bg-gray-700 hover:border-blue-800/50">
@@ -838,7 +896,7 @@ const MenuScreen = ({
         )}
         {menuSubScreen === 'dashboard' && (<button onClick={() => setScreen('landing')} className="w-12 h-12 flex items-center justify-center bg-gray-700 text-red-400 rounded-xl active:bg-gray-600 hover:bg-gray-600 transition-all"><svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1"></path></svg></button>)}
       </div>
-      <div ref={contentScrollRef} className="flex-1 overflow-y-auto scroll-smooth pb-10 overscroll-none overflow-x-hidden">
+      <div ref={contentScrollRef} onScroll={handleOrdersScroll} className="flex-1 overflow-y-auto scroll-smooth pb-10 overscroll-none overflow-x-hidden">
         {menuSubScreen === 'dashboard' ? (
           <div className="grid gap-6 animate-fadeIn">
             <MenuButton label="Inventario" subScreenId="equipos" svgIcon={<EquiposSVG />} setMenuSubScreen={setMenuSubScreen} menuSubScreen={menuSubScreen} />
@@ -854,7 +912,7 @@ const MenuScreen = ({
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-6 z-[100] backdrop-blur-sm" onClick={e => e.stopPropagation()}>
           <div className="bg-gray-800 p-8 rounded-[2.5rem] w-full max-w-sm text-left shadow-2xl animate-popIn border border-gray-700">
             <div className="flex justify-between items-center mb-6 border-b border-gray-700 pb-4"><h3 className="font-black text-xl uppercase text-white tracking-tight">Detalles del Equipo</h3><button onClick={() => setSelectedEquipment(null)} className="text-gray-400 hover:text-white text-2xl active:scale-90 transition-transform">✕</button></div>
-            <div className="space-y-5 mb-8"><div><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Serie / SN</p><p className="text-2xl font-black text-blue-400 tracking-tighter">{selectedEquipment.serie}</p></div><div className="grid grid-cols-2 gap-4"><div className="col-span-2"><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Descripción</p><p className="text-sm font-black text-gray-200">{selectedEquipment.descripcion || 'Sin descripción'}</p></div><div className="col-span-2"><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Modelo</p><p className="text-sm font-black text-gray-200">{selectedEquipment.modelo || 'N/A'}</p></div></div><div><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Hospital / Unidad</p><p className="text-sm font-black text-white">{selectedEquipment.cliente || 'No especificado'}</p></div><div className="pt-2"><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest mb-2">Estatus Actual</p>{sheetOrders.some(so => so.serie === selectedEquipment.serie && so.status && so.status.toLowerCase().includes('abierto')) ? (<span className="bg-orange-900/50 text-orange-400 px-4 py-2 rounded-xl text-[10px] font-black tracking-widest shadow-sm">🔴 CON REPORTE ABIERTO</span>) : (<span className="bg-green-900/50 text-green-400 px-4 py-2 rounded-xl text-[10px] font-black tracking-widest shadow-sm">🟢 SIN REPORTES</span>)}</div></div>
+            <div className="space-y-5 mb-8"><div><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Serie / SN</p><p className="text-2xl font-black text-blue-400 tracking-tighter">{selectedEquipment.serie}</p></div><div className="grid grid-cols-2 gap-4"><div className="col-span-2"><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Descripción</p><p className="text-sm font-black text-gray-200">{selectedEquipment.descripcion || 'Sin descripción'}</p></div><div className="col-span-2"><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Modelo</p><p className="text-sm font-black text-gray-200">{selectedEquipment.modelo || 'N/A'}</p></div></div><div><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Hospital / Unidad</p><p className="text-sm font-black text-white">{selectedEquipment.cliente || 'No especificado'}</p></div><div className="pt-2"><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest mb-2">Estatus Actual</p>{mergedOrders.some(so => so.serie === selectedEquipment.serie && so.status && so.status.toLowerCase().includes('abierto')) ? (<span className="bg-orange-900/50 text-orange-400 px-4 py-2 rounded-xl text-[10px] font-black tracking-widest shadow-sm">🔴 CON REPORTE ABIERTO</span>) : (<span className="bg-green-900/50 text-green-400 px-4 py-2 rounded-xl text-[10px] font-black tracking-widest shadow-sm">🟢 SIN REPORTES</span>)}</div></div>
             <div className="flex gap-4"><button onClick={() => setSelectedEquipment(null)} className="flex-1 py-4 text-sm bg-gray-700 hover:bg-gray-600 rounded-2xl font-black text-gray-300 active:scale-95 transition-all">CERRAR</button><button onClick={() => { 
               setReportForm({ 
                 tipoOS: '', 
@@ -919,9 +977,56 @@ export default function App() {
   const [contacts, setContacts] = useState([]);
   const [serviceOrders, setServiceOrders] = useState([]);
   const [sheetOrders, setSheetOrders] = useState([]); 
+  const [isRefreshingOrders, setIsRefreshingOrders] = useState(false);
   const [loginForm, setLoginForm] = useState({ engineerName: '', password: '' });
 
   const stateRef = useRef({ screen, menuSubScreen, documentationSubScreen, currentSparePartView });
+  const fetchSheetOrders = useCallback(async (silent = false) => {
+    if (!silent) setIsRefreshingOrders(true);
+    try {
+      const resp = await fetch(`https://docs.google.com/spreadsheets/d/e/2PACX-1vRqMsPTihy-C9WpValwIav8qpZMi7r710R3M3cOPakcgQ2kEhMJVl1Mw4UlKSt8yB6J2EP_wU5tcm3A/pub?gid=0&single=true&output=csv&t=${Date.now()}&r=${Math.random().toString(36).slice(2)}`, {
+        cache: 'no-store'
+      });
+      const text = await resp.text();
+      const rows = text.split('\n');
+      const headers = rows[0].split(',').map(h => h.trim().toLowerCase().replace(/^"|"$/g, ''));
+      const data = rows.slice(1).filter(r => r.trim()).map((row, idx) => {
+        const vals = []; let curr = '', inQ = false;
+        for (let c of row) { if(c === '"') inQ = !inQ; else if(c === ',' && !inQ) { vals.push(curr.trim().replace(/^"|"$/g, '')); curr = ''; } else curr += c; }
+        vals.push(curr.trim().replace(/^"|"$/g, ''));
+        const obj = {};
+        headers.forEach((h, i) => { 
+          const v = vals[i] || ''; 
+          if(h.includes('estatus') || h.includes('status')) obj.status = v || 'Abierto';
+          else if(h.includes('serie')) obj.serie = v; 
+          else if(h.includes('modelo')) obj.modelo = v; 
+          else if(h.includes('cliente') || h.includes('hospital')) obj.cliente = v; 
+          else if(h.includes('ingeniero')) obj.engineerName = v; 
+          else if(h === 'falla') obj.falla = v; 
+          else if(h.includes('codigo') && h.includes('falla')) obj.codigoFalla = v;
+          else if(h.includes('descripc') && h.includes('falla')) obj.descripcionFalla = v;
+          else if(h.includes('descripc') && !h.includes('falla')) obj.descripcionEquipo = v;
+          else if(h.includes('falla') && !h.includes('codigo') && !h.includes('descripc') && !h.includes('catalogo')) { if (!obj.falla) obj.falla = v; }
+          else if(h.includes('tipo')) obj.tipoOS = v; 
+          else if(h.includes('fecha')) obj.createdAt = v; 
+          else if(h.includes('reporta') || h.includes('contacto')) obj.reporta = v; 
+          else if(h.includes('telefono')) obj.telefono = v; 
+          else if(h.includes('email') || h.includes('correo electrónico') || h.includes('correo electronico') || h.includes('correo')) obj.email = v;
+          else if(h.includes('area') || h.includes('área')) obj.area = v;
+          else if(h.includes('observaciones')) obj.observaciones = v; 
+          else if(h.includes('firebase')) obj.id = v; 
+        });
+        if (!obj.id) obj.id = `sheet-${idx}`;
+        return obj;
+      });
+      setSheetOrders(data);
+    } catch (errorSync) { console.error("Error al obtener órdenes de Sheets", errorSync); }
+    finally { if (!silent) setIsRefreshingOrders(false); }
+  }, []);
+
+  useEffect(() => {
+    if (user) { fetchSheetOrders(true); }
+  }, [user, fetchSheetOrders]);
 
   useEffect(() => {
     stateRef.current = { screen, menuSubScreen, documentationSubScreen, currentSparePartView };
@@ -1125,6 +1230,11 @@ export default function App() {
               deleteContact={id => deleteDoc(doc(db, 'artifacts', 'fresenius-hub-v1', 'public', 'data', 'contacts', id))} serviceOrders={serviceOrders} sheetOrders={sheetOrders} setSheetOrders={setSheetOrders} equipment={equipment} 
               documentationSubScreen={documentationSubScreen} setDocumentationSubScreen={(val) => navigate('menu', menuSubScreen === 'materialApoyo' ? 'materialApoyo' : menuSubScreen, val)}
               currentSparePartView={currentSparePartView} setCurrentSparePartView={(val) => navigate('menu', 'materialApoyo', 'SPAREPARTS', val)}
+              onRefreshOrders={(silent = false) => {
+                if (!user) return;
+                fetchSheetOrders(silent);
+              }}
+              isRefreshingOrders={isRefreshingOrders}
             />
           )}
         </div>
