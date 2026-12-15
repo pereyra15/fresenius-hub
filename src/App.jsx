@@ -40,9 +40,7 @@ const appId = typeof __app_id !== 'undefined' ? __app_id : 'fresenius-hub-v1';
 const GOOGLE_SHEETS_URL = "https://script.google.com/macros/s/AKfycbz-uPHs1CcK9rYfFLhbAowobMB5iWcXVdUFYtRQ1Lw6xy7Y3Gcb2nVW502xqiKqiSH7Uw/exec"; 
 
 const mockEngineers = [
-  'WS06-JORGE VELAZQUEZ', 'WS07-EDGAR NUÑO', 'WS09-ZAHIRA ISLAS',
-  'WS10-JUAN SAAVEDRA', 'WS11-JORGE DIAZ', 'WS12-HIRAM ALVAREZ', 'WS15-VICTOR ENRIQUEZ',
-  'WSMG-DELFINO MUÑOZ', 'WSPL-CARLOS LUIS'
+  'WS06-JORGE VELAZQUEZ', 'WS07-EDGAR NUÑO', 'WS12-HIRAM ALVAREZ', 'WSPL-CARLOS LUIS'
 ];
 
 const fallaMapping = [
@@ -346,7 +344,7 @@ const MenuScreen = ({
         .replace(/ñ/g, 'n')
         .normalize("NFD")
         .replace(/[\u0300-\u036f]/g, "")
-        .replace(/\s+/g, ".");
+        .replace(/\s+/g, ".");1
         
       const engineerEmail = `${cleanName}@fresenius-kabi.com`;
       // ----------------------------------------
@@ -857,7 +855,31 @@ const MenuScreen = ({
           <div className="bg-gray-800 p-8 rounded-[2.5rem] w-full max-w-sm text-left shadow-2xl animate-popIn border border-gray-700">
             <div className="flex justify-between items-center mb-6 border-b border-gray-700 pb-4"><h3 className="font-black text-xl uppercase text-white tracking-tight">Detalles del Equipo</h3><button onClick={() => setSelectedEquipment(null)} className="text-gray-400 hover:text-white text-2xl active:scale-90 transition-transform">✕</button></div>
             <div className="space-y-5 mb-8"><div><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Serie / SN</p><p className="text-2xl font-black text-blue-400 tracking-tighter">{selectedEquipment.serie}</p></div><div className="grid grid-cols-2 gap-4"><div className="col-span-2"><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Descripción</p><p className="text-sm font-black text-gray-200">{selectedEquipment.descripcion || 'Sin descripción'}</p></div><div className="col-span-2"><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Modelo</p><p className="text-sm font-black text-gray-200">{selectedEquipment.modelo || 'N/A'}</p></div></div><div><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest">Hospital / Unidad</p><p className="text-sm font-black text-white">{selectedEquipment.cliente || 'No especificado'}</p></div><div className="pt-2"><p className="text-[10px] font-black text-gray-500 uppercase tracking-widest mb-2">Estatus Actual</p>{sheetOrders.some(so => so.serie === selectedEquipment.serie && so.status && so.status.toLowerCase().includes('abierto')) ? (<span className="bg-orange-900/50 text-orange-400 px-4 py-2 rounded-xl text-[10px] font-black tracking-widest shadow-sm">🔴 CON REPORTE ABIERTO</span>) : (<span className="bg-green-900/50 text-green-400 px-4 py-2 rounded-xl text-[10px] font-black tracking-widest shadow-sm">🟢 SIN REPORTES</span>)}</div></div>
-            <div className="flex gap-4"><button onClick={() => setSelectedEquipment(null)} className="flex-1 py-4 text-sm bg-gray-700 hover:bg-gray-600 rounded-2xl font-black text-gray-300 active:scale-95 transition-all">CERRAR</button><button onClick={() => { setReportForm({ ...reportForm, serie: selectedEquipment.serie, modelo: selectedEquipment.modelo || '', descripcionEquipo: selectedEquipment.descripcion || '', cliente: selectedEquipment.cliente || '' }); setSelectedEquipment(null); setMenuSubScreen('generarOS'); }} className="flex-1 py-4 text-sm bg-blue-600 hover:bg-blue-500 text-white rounded-2xl font-black active:scale-95 transition-all shadow-lg shadow-blue-500/30">REPORTAR</button></div>
+            <div className="flex gap-4"><button onClick={() => setSelectedEquipment(null)} className="flex-1 py-4 text-sm bg-gray-700 hover:bg-gray-600 rounded-2xl font-black text-gray-300 active:scale-95 transition-all">CERRAR</button><button onClick={() => { 
+              setReportForm({ 
+                tipoOS: '', 
+                serie: selectedEquipment.serie, 
+                modelo: selectedEquipment.modelo || '', 
+                descripcionEquipo: selectedEquipment.descripcion || '', 
+                fechaSolicitud: getMexicoDate().split(' ')[0],
+                ano: new Date().getFullYear().toString(), 
+                cliente: selectedEquipment.cliente || '', 
+                ingeniero: loginForm.engineerName || '',
+                falla: '', 
+                area: '', 
+                reporta: '', 
+                contacto: '', 
+                telefono: '', 
+                email: '', 
+                observaciones: '',
+                catalogoFalla: 'FKMX-CS', 
+                codigoFalla: '', 
+                descripcionFalla: ''
+              }); 
+              setShowContactSuggestions(false);
+              setSelectedEquipment(null); 
+              setMenuSubScreen('generarOS'); 
+            }} className="flex-1 py-4 text-sm bg-blue-600 hover:bg-blue-500 text-white rounded-2xl font-black active:scale-95 transition-all shadow-lg shadow-blue-500/30">REPORTAR</button></div>
           </div>
         </div>
       )}
